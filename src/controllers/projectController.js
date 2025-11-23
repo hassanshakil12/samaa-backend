@@ -1,6 +1,18 @@
 import Project from "../models/Project.js";
 import logger from "../utils/logger.js";
 import { getFileUrl, deleteFile } from "../middleware/upload.js";
+import {
+  isValidObjectId,
+  isValidLanguage,
+  validatePagination,
+  isValidStatus,
+  sanitizeString,
+  validateBilingualTitle,
+  validateBilingualDescription,
+  escapeRegex,
+  validateSearchQuery,
+} from "../utils/validation.js";
+import { PROJECT_CONSTANTS, SORT_FIELDS } from "../utils/constants.js";
 
 /**
  * Transform project data based on language preference
@@ -9,22 +21,91 @@ import { getFileUrl, deleteFile } from "../middleware/upload.js";
  * @returns {Object} Transformed project object
  */
 const transformProjectByLanguage = (project, lang) => {
+  if (!project) return null;
+
   const projectObj = project.toObject ? project.toObject() : project;
 
+  // Validate language parameter
+  if (!isValidLanguage(lang)) {
+    return projectObj; // Return both languages if invalid lang
+  }
+
   // If no language specified, return both languages
-  if (!lang || (lang !== "en" && lang !== "ar")) {
+  if (!lang) {
     return projectObj;
   }
 
   // Transform title and description based on language
   const transformed = {
     ...projectObj,
-    title: lang === "en" ? projectObj.title.en : projectObj.title.ar,
+    title:
+      lang === PROJECT_CONSTANTS.LANGUAGE.ENGLISH
+        ? projectObj.title.en
+        : projectObj.title.ar,
     description:
-      lang === "en" ? projectObj.description.en : projectObj.description.ar,
+      lang === PROJECT_CONSTANTS.LANGUAGE.ENGLISH
+        ? projectObj.description.en
+        : projectObj.description.ar,
   };
 
   return transformed;
+};
+
+/**
+ * Build query for projects based on admin status and filters
+ */
+const buildProjectQuery = (isAdmin, filters) => {
+  const { status, featuredOnHomepage, search } = filters;
+  const query = {};
+
+  // If not admin, only show featured projects
+  if (!isAdmin) {
+    query.featuredOnHomepage = true;
+  } else if (featuredOnHomepage !== undefined) {
+    // Admin can filter by featured status
+    query.featuredOnHomepage =
+      featuredOnHomepage === "true" || featuredOnHomepage === true;
+  }
+
+  // Filter by status - only admins can filter by status (published/draft)
+  // Non-admin users cannot access published projects filter
+  if (status && isValidStatus(status)) {
+    if (!isAdmin && status === PROJECT_CONSTANTS.STATUS.PUBLISHED) {
+      // Non-admin users cannot filter by published status
+      // They can only see featured projects (already filtered above)
+      return query;
+    }
+    query.status = status;
+  }
+
+  // Add search functionality - searches in both English and Arabic titles
+  if (search && search.trim().length > 0) {
+    const escapedSearch = escapeRegex(search.trim());
+    const searchRegex = new RegExp(escapedSearch, "i"); // Case-insensitive search
+
+    // Search in both English and Arabic titles using $or operator
+    query.$or = [{ "title.en": searchRegex }, { "title.ar": searchRegex }];
+  }
+
+  return query;
+};
+
+/**
+ * Cleanup uploaded files on error
+ */
+const cleanupUploadedFiles = (files) => {
+  if (files && files.length > 0) {
+    files.forEach((file) => {
+      try {
+        deleteFile(file.filename);
+      } catch (error) {
+        logger.error("Failed to delete uploaded file", {
+          filename: file.filename,
+          error: error.message,
+        });
+      }
+    });
+  }
 };
 
 /**
@@ -32,70 +113,111 @@ const transformProjectByLanguage = (project, lang) => {
  * GET /api/projects?lang=en|ar
  * - Featured projects are publicly accessible
  * - Non-featured projects require admin authentication
+ * - Published projects filter is only accessible to admin
  */
 export const getAllProjects = async (req, res, next) => {
   try {
     const {
       status,
       featuredOnHomepage,
-      page = 1,
-      limit = 10,
-      sortBy = "createdAt",
-      sortOrder = "desc",
-      lang, // Language parameter: 'en' or 'ar'
+      page,
+      limit,
+      sortBy = PROJECT_CONSTANTS.DEFAULT_SORT_BY,
+      sortOrder = PROJECT_CONSTANTS.DEFAULT_SORT_ORDER,
+      lang,
+      search, // Search query parameter
     } = req.query;
+
+    // Validate language parameter
+    if (lang && !isValidLanguage(lang)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid language parameter. Use 'en' or 'ar'",
+      });
+    }
+
+    // Validate search query if provided
+    if (search !== undefined) {
+      const searchValidation = validateSearchQuery(search);
+      if (!searchValidation.valid) {
+        return res.status(400).json({
+          success: false,
+          error: searchValidation.error,
+        });
+      }
+    }
+
+    // Validate sort field
+    if (sortBy && !SORT_FIELDS.includes(sortBy)) {
+      return res.status(400).json({
+        success: false,
+        error: `Invalid sort field. Allowed fields: ${SORT_FIELDS.join(", ")}`,
+      });
+    }
+
+    // Validate sort order
+    if (sortOrder && sortOrder !== "asc" && sortOrder !== "desc") {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid sort order. Use 'asc' or 'desc'",
+      });
+    }
 
     // Check if user is authenticated (admin)
     const isAdmin = !!req.admin;
 
-    // Build query
-    const query = {};
-
-    // If not admin, only show featured projects
-    if (!isAdmin) {
-      query.featuredOnHomepage = true;
+    // Restrict published projects filter to admin only
+    if (status === PROJECT_CONSTANTS.STATUS.PUBLISHED && !isAdmin) {
+      return res.status(403).json({
+        success: false,
+        error:
+          "Access denied. Only admins can filter published projects. Please authenticate with admin credentials.",
+      });
     }
 
-    // If admin explicitly requests featured or non-featured
-    if (featuredOnHomepage !== undefined && isAdmin) {
-      query.featuredOnHomepage = featuredOnHomepage === "true";
-    }
+    // Build query with search
+    const query = buildProjectQuery(isAdmin, {
+      status,
+      featuredOnHomepage,
+      search: search ? search.trim() : undefined,
+    });
 
-    if (status) {
-      query.status = status;
-    }
+    // Validate and calculate pagination
+    const pagination = validatePagination(page, limit);
 
-    // Calculate pagination
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    // Build sort options
     const sortOptions = {};
     sortOptions[sortBy] = sortOrder === "asc" ? 1 : -1;
 
-    // Execute query
-    const projects = await Project.find(query)
-      .populate("createdBy", "name email")
-      .sort(sortOptions)
-      .skip(skip)
-      .limit(parseInt(limit));
-
-    const total = await Project.countDocuments(query);
+    // Execute query with lean() for better performance
+    const [projects, total] = await Promise.all([
+      Project.find(query)
+        .populate("createdBy", "name email")
+        .sort(sortOptions)
+        .skip(pagination.skip)
+        .limit(pagination.limit)
+        .lean(),
+      Project.countDocuments(query),
+    ]);
 
     // Transform projects based on language preference
-    const transformedProjects = projects.map((project) =>
-      transformProjectByLanguage(project, lang)
-    );
+    const transformedProjects = projects
+      .map((project) => transformProjectByLanguage(project, lang))
+      .filter((project) => project !== null);
 
     res.status(200).json({
       success: true,
       data: {
         projects: transformedProjects,
         pagination: {
-          page: parseInt(page),
-          limit: parseInt(limit),
+          page: pagination.page,
+          limit: pagination.limit,
           total,
-          pages: Math.ceil(total / parseInt(limit)),
+          pages: Math.ceil(total / pagination.limit),
         },
-        language: lang || "both", // Indicate which language was returned
-        isAdmin, // Indicate if user is authenticated admin
+        language: lang || PROJECT_CONSTANTS.LANGUAGE.BOTH,
+        isAdmin,
+        ...(search && { search: search.trim() }), // Include search term in response
       },
     });
   } catch (error) {
@@ -109,16 +231,32 @@ export const getAllProjects = async (req, res, next) => {
  * GET /api/projects/:id?lang=en|ar
  * - Featured projects are publicly accessible
  * - Non-featured projects require admin authentication
+ * - Published projects are only accessible to admin
  */
 export const getProjectById = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { lang } = req.query; // Language parameter: 'en' or 'ar'
+    const { lang } = req.query;
 
-    const project = await Project.findById(id).populate(
-      "createdBy",
-      "name email"
-    );
+    // Validate MongoDB ObjectId
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid project ID format",
+      });
+    }
+
+    // Validate language parameter
+    if (lang && !isValidLanguage(lang)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid language parameter. Use 'en' or 'ar'",
+      });
+    }
+
+    const project = await Project.findById(id)
+      .populate("createdBy", "name email")
+      .lean();
 
     if (!project) {
       return res.status(404).json({
@@ -131,18 +269,34 @@ export const getProjectById = async (req, res, next) => {
     const isAdmin = !!req.admin;
 
     // Only admins can view non-featured projects
-    // Featured projects are publicly accessible
     if (!project.featuredOnHomepage && !isAdmin) {
       logger.warn("Unauthorized access attempt to non-featured project", {
         projectId: id,
         srNo: project.srNo,
         featuredOnHomepage: project.featuredOnHomepage,
+        ip: req.ip,
       });
 
       return res.status(403).json({
         success: false,
         error:
           "Access denied. Only admins can view non-featured projects. Please authenticate with admin credentials.",
+      });
+    }
+
+    // Only admins can view published projects
+    if (project.status === PROJECT_CONSTANTS.STATUS.PUBLISHED && !isAdmin) {
+      logger.warn("Unauthorized access attempt to published project", {
+        projectId: id,
+        srNo: project.srNo,
+        status: project.status,
+        ip: req.ip,
+      });
+
+      return res.status(403).json({
+        success: false,
+        error:
+          "Access denied. Only admins can view published projects. Please authenticate with admin credentials.",
       });
     }
 
@@ -153,8 +307,8 @@ export const getProjectById = async (req, res, next) => {
       success: true,
       data: {
         project: transformedProject,
-        language: lang || "both", // Indicate which language was returned
-        isAdmin, // Indicate if user is authenticated admin
+        language: lang || PROJECT_CONSTANTS.LANGUAGE.BOTH,
+        isAdmin,
       },
     });
   } catch (error) {
@@ -171,18 +325,44 @@ export const createProject = async (req, res, next) => {
   try {
     const { title, description, featuredOnHomepage, status } = req.body;
 
-    // Validate required fields
-    if (!title || !title.en || !title.ar) {
+    // Validate title
+    const titleValidation = validateBilingualTitle(title);
+    if (!titleValidation.valid) {
+      cleanupUploadedFiles(req.files);
       return res.status(400).json({
         success: false,
-        error: "Title in both English and Arabic is required",
+        error: titleValidation.error,
       });
     }
 
-    if (!description || !description.en || !description.ar) {
+    // Validate description
+    const descriptionValidation = validateBilingualDescription(description);
+    if (!descriptionValidation.valid) {
+      cleanupUploadedFiles(req.files);
       return res.status(400).json({
         success: false,
-        error: "Description in both English and Arabic is required",
+        error: descriptionValidation.error,
+      });
+    }
+
+    // Validate status if provided
+    if (status && !isValidStatus(status)) {
+      cleanupUploadedFiles(req.files);
+      return res.status(400).json({
+        success: false,
+        error: `Invalid status. Must be '${PROJECT_CONSTANTS.STATUS.DRAFT}' or '${PROJECT_CONSTANTS.STATUS.PUBLISHED}'`,
+      });
+    }
+
+    // Validate image count
+    if (
+      req.files &&
+      req.files.length > PROJECT_CONSTANTS.MAX_IMAGES_PER_PROJECT
+    ) {
+      cleanupUploadedFiles(req.files);
+      return res.status(400).json({
+        success: false,
+        error: `Maximum ${PROJECT_CONSTANTS.MAX_IMAGES_PER_PROJECT} images allowed per project`,
       });
     }
 
@@ -200,23 +380,24 @@ export const createProject = async (req, res, next) => {
     // Create project
     const project = await Project.create({
       title: {
-        en: title.en.trim(),
-        ar: title.ar.trim(),
+        en: sanitizeString(title.en),
+        ar: sanitizeString(title.ar),
       },
       description: {
-        en: description.en.trim(),
-        ar: description.ar.trim(),
+        en: sanitizeString(description.en),
+        ar: sanitizeString(description.ar),
       },
       images,
       featuredOnHomepage:
         featuredOnHomepage === true || featuredOnHomepage === "true",
-      status: status || "draft",
+      status: status || PROJECT_CONSTANTS.STATUS.DRAFT,
       createdBy: req.admin.id,
     });
 
     logger.info("Project created successfully", {
       projectId: project._id,
       srNo: project.srNo,
+      createdBy: req.admin.email,
     });
 
     res.status(201).json({
@@ -227,13 +408,7 @@ export const createProject = async (req, res, next) => {
       },
     });
   } catch (error) {
-    // Delete uploaded files if project creation fails
-    if (req.files && req.files.length > 0) {
-      req.files.forEach((file) => {
-        deleteFile(file.filename);
-      });
-    }
-
+    cleanupUploadedFiles(req.files);
     logger.error("Create project error", error);
     next(error);
   }
@@ -249,9 +424,19 @@ export const updateProject = async (req, res, next) => {
     const { title, description, featuredOnHomepage, status, removeImages } =
       req.body;
 
+    // Validate MongoDB ObjectId
+    if (!isValidObjectId(id)) {
+      cleanupUploadedFiles(req.files);
+      return res.status(400).json({
+        success: false,
+        error: "Invalid project ID format",
+      });
+    }
+
     const project = await Project.findById(id);
 
     if (!project) {
+      cleanupUploadedFiles(req.files);
       return res.status(404).json({
         success: false,
         error: "Project not found",
@@ -260,14 +445,32 @@ export const updateProject = async (req, res, next) => {
 
     // Update title if provided
     if (title) {
-      if (title.en) project.title.en = title.en.trim();
-      if (title.ar) project.title.ar = title.ar.trim();
+      const titleValidation = validateBilingualTitle(title);
+      if (!titleValidation.valid) {
+        cleanupUploadedFiles(req.files);
+        return res.status(400).json({
+          success: false,
+          error: titleValidation.error,
+        });
+      }
+      if (title.en) project.title.en = sanitizeString(title.en);
+      if (title.ar) project.title.ar = sanitizeString(title.ar);
     }
 
     // Update description if provided
     if (description) {
-      if (description.en) project.description.en = description.en.trim();
-      if (description.ar) project.description.ar = description.ar.trim();
+      const descriptionValidation = validateBilingualDescription(description);
+      if (!descriptionValidation.valid) {
+        cleanupUploadedFiles(req.files);
+        return res.status(400).json({
+          success: false,
+          error: descriptionValidation.error,
+        });
+      }
+      if (description.en)
+        project.description.en = sanitizeString(description.en);
+      if (description.ar)
+        project.description.ar = sanitizeString(description.ar);
     }
 
     // Update featuredOnHomepage if provided
@@ -278,6 +481,13 @@ export const updateProject = async (req, res, next) => {
 
     // Update status if provided
     if (status) {
+      if (!isValidStatus(status)) {
+        cleanupUploadedFiles(req.files);
+        return res.status(400).json({
+          success: false,
+          error: `Invalid status. Must be '${PROJECT_CONSTANTS.STATUS.DRAFT}' or '${PROJECT_CONSTANTS.STATUS.PUBLISHED}'`,
+        });
+      }
       project.status = status;
     }
 
@@ -290,14 +500,11 @@ export const updateProject = async (req, res, next) => {
 
       // Check total images limit
       const totalImages = project.images.length + newImages.length;
-      if (totalImages > 10) {
-        // Delete newly uploaded files
-        req.files.forEach((file) => {
-          deleteFile(file.filename);
-        });
+      if (totalImages > PROJECT_CONSTANTS.MAX_IMAGES_PER_PROJECT) {
+        cleanupUploadedFiles(req.files);
         return res.status(400).json({
           success: false,
-          error: "Maximum 10 images allowed per project",
+          error: `Maximum ${PROJECT_CONSTANTS.MAX_IMAGES_PER_PROJECT} images allowed per project`,
         });
       }
 
@@ -305,18 +512,43 @@ export const updateProject = async (req, res, next) => {
     }
 
     // Handle image removal
-    if (removeImages && Array.isArray(removeImages)) {
-      removeImages.forEach((filename) => {
-        const imageIndex = project.images.findIndex(
-          (img) => img.filename === filename
-        );
-        if (imageIndex !== -1) {
-          // Delete file from filesystem
-          deleteFile(filename);
-          // Remove from array
-          project.images.splice(imageIndex, 1);
+    if (removeImages) {
+      let imagesToRemove = removeImages;
+
+      // Handle both array and string (JSON) formats
+      if (typeof removeImages === "string") {
+        try {
+          imagesToRemove = JSON.parse(removeImages);
+        } catch (error) {
+          cleanupUploadedFiles(req.files);
+          return res.status(400).json({
+            success: false,
+            error:
+              "Invalid removeImages format. Must be an array or JSON string",
+          });
         }
-      });
+      }
+
+      if (Array.isArray(imagesToRemove)) {
+        imagesToRemove.forEach((filename) => {
+          if (typeof filename === "string") {
+            const imageIndex = project.images.findIndex(
+              (img) => img.filename === filename
+            );
+            if (imageIndex !== -1) {
+              try {
+                deleteFile(filename);
+                project.images.splice(imageIndex, 1);
+              } catch (error) {
+                logger.warn("Failed to delete image file", {
+                  filename,
+                  error: error.message,
+                });
+              }
+            }
+          }
+        });
+      }
     }
 
     await project.save();
@@ -324,6 +556,7 @@ export const updateProject = async (req, res, next) => {
     logger.info("Project updated successfully", {
       projectId: project._id,
       srNo: project.srNo,
+      updatedBy: req.admin.email,
     });
 
     res.status(200).json({
@@ -334,13 +567,7 @@ export const updateProject = async (req, res, next) => {
       },
     });
   } catch (error) {
-    // Delete uploaded files if update fails
-    if (req.files && req.files.length > 0) {
-      req.files.forEach((file) => {
-        deleteFile(file.filename);
-      });
-    }
-
+    cleanupUploadedFiles(req.files);
     logger.error("Update project error", error);
     next(error);
   }
@@ -354,6 +581,14 @@ export const deleteProject = async (req, res, next) => {
   try {
     const { id } = req.params;
 
+    // Validate MongoDB ObjectId
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid project ID format",
+      });
+    }
+
     const project = await Project.findById(id);
 
     if (!project) {
@@ -366,7 +601,15 @@ export const deleteProject = async (req, res, next) => {
     // Delete all associated images
     if (project.images && project.images.length > 0) {
       project.images.forEach((image) => {
-        deleteFile(image.filename);
+        try {
+          deleteFile(image.filename);
+        } catch (error) {
+          logger.warn("Failed to delete image file during project deletion", {
+            filename: image.filename,
+            projectId: id,
+            error: error.message,
+          });
+        }
       });
     }
 
@@ -376,6 +619,8 @@ export const deleteProject = async (req, res, next) => {
     logger.info("Project deleted successfully", {
       projectId: id,
       srNo: project.srNo,
+      deletedBy: req.admin.email,
+      imagesDeleted: project.images?.length || 0,
     });
 
     res.status(200).json({
@@ -396,6 +641,14 @@ export const toggleFeatured = async (req, res, next) => {
   try {
     const { id } = req.params;
 
+    // Validate MongoDB ObjectId
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid project ID format",
+      });
+    }
+
     const project = await Project.findById(id);
 
     if (!project) {
@@ -405,12 +658,16 @@ export const toggleFeatured = async (req, res, next) => {
       });
     }
 
+    const previousStatus = project.featuredOnHomepage;
     project.featuredOnHomepage = !project.featuredOnHomepage;
     await project.save();
 
     logger.info("Project featured status toggled", {
       projectId: project._id,
-      featuredOnHomepage: project.featuredOnHomepage,
+      srNo: project.srNo,
+      previousStatus,
+      newStatus: project.featuredOnHomepage,
+      toggledBy: req.admin.email,
     });
 
     res.status(200).json({
@@ -424,6 +681,64 @@ export const toggleFeatured = async (req, res, next) => {
     });
   } catch (error) {
     logger.error("Toggle featured error", error);
+    next(error);
+  }
+};
+
+/**
+ * Toggle publish status
+ * PATCH /api/projects/:id/publish
+ */
+export const togglePublish = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    // Validate MongoDB ObjectId
+    if (!isValidObjectId(id)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid project ID format",
+      });
+    }
+
+    const project = await Project.findById(id);
+
+    if (!project) {
+      return res.status(404).json({
+        success: false,
+        error: "Project not found",
+      });
+    }
+
+    const previousStatus = project.status;
+    // Toggle between draft and published
+    project.status =
+      project.status === PROJECT_CONSTANTS.STATUS.PUBLISHED
+        ? PROJECT_CONSTANTS.STATUS.DRAFT
+        : PROJECT_CONSTANTS.STATUS.PUBLISHED;
+    await project.save();
+
+    logger.info("Project publish status toggled", {
+      projectId: project._id,
+      srNo: project.srNo,
+      previousStatus,
+      newStatus: project.status,
+      toggledBy: req.admin.email,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `Project ${
+        project.status === PROJECT_CONSTANTS.STATUS.PUBLISHED
+          ? "published"
+          : "unpublished"
+      } successfully`,
+      data: {
+        project,
+      },
+    });
+  } catch (error) {
+    logger.error("Toggle publish error", error);
     next(error);
   }
 };

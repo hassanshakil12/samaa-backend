@@ -23,7 +23,7 @@ const dbConfig = {
 
     // Write concern
     w: "majority",
-    wtimeout: 5000,
+    wtimeoutMS: 5000,
 
     // Other options
     bufferCommands: false, // Disable mongoose buffering

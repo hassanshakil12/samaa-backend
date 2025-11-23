@@ -7,7 +7,6 @@ const projectSchema = new mongoose.Schema(
       unique: true,
       required: true,
       index: true,
-      default: 0,
     },
     title: {
       en: {
@@ -102,6 +101,11 @@ projectSchema.pre("save", async function (next) {
 // Index for featured projects
 projectSchema.index({ featuredOnHomepage: 1, status: 1 });
 projectSchema.index({ status: 1 });
+
+// Text indexes for search functionality (searches both English and Arabic titles)
+projectSchema.index({ "title.en": "text", "title.ar": "text" });
+projectSchema.index({ "title.en": 1 }); // Regular index for regex searches
+projectSchema.index({ "title.ar": 1 }); // Regular index for regex searches
 
 const Project = mongoose.model("Project", projectSchema);
 

@@ -53,8 +53,41 @@ const upload = multer({
   },
 });
 
-// Middleware for multiple image uploads
-export const uploadProjectImages = upload.array("images", 10);
+// Middleware for multiple image uploads with error handling
+export const uploadProjectImages = (req, res, next) => {
+  upload.array("images", 10)(req, res, (err) => {
+    if (err) {
+      // Handle multer errors
+      if (err.name === "MulterError") {
+        if (err.code === "LIMIT_FILE_SIZE") {
+          return res.status(400).json({
+            success: false,
+            error: "File size too large. Maximum 10MB per file allowed.",
+          });
+        }
+        if (err.code === "LIMIT_FILE_COUNT") {
+          return res.status(400).json({
+            success: false,
+            error: "Too many files. Maximum 10 images allowed per project.",
+          });
+        }
+        if (err.code === "LIMIT_UNEXPECTED_FILE") {
+          return res.status(400).json({
+            success: false,
+            error: "Unexpected file field. Use 'images' field name.",
+          });
+        }
+      }
+
+      // Handle other upload errors (file type, etc.)
+      return res.status(400).json({
+        success: false,
+        error: err.message || "File upload error",
+      });
+    }
+    next();
+  });
+};
 
 // Helper function to get file URL
 export const getFileUrl = (filename) => {
@@ -63,9 +96,28 @@ export const getFileUrl = (filename) => {
 
 // Helper function to delete file
 export const deleteFile = (filename) => {
-  const filePath = path.join(uploadsDir, filename);
-  if (fs.existsSync(filePath)) {
-    fs.unlinkSync(filePath);
+  if (!filename) return;
+
+  try {
+    const filePath = path.join(uploadsDir, filename);
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch (error) {
+    console.error(`Failed to delete file: ${filename}`, error);
+    throw error;
   }
 };
 
+// Helper function to delete multiple files
+export const deleteFiles = (filenames) => {
+  if (!Array.isArray(filenames)) return;
+
+  filenames.forEach((filename) => {
+    try {
+      deleteFile(filename);
+    } catch (error) {
+      console.error(`Failed to delete file: ${filename}`, error);
+    }
+  });
+};

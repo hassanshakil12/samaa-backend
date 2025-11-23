@@ -6,6 +6,7 @@ import {
   updateProject,
   deleteProject,
   toggleFeatured,
+  togglePublish,
 } from "../controllers/projectController.js";
 import { authenticate, optionalAuthenticate } from "../middleware/auth.js";
 import { uploadProjectImages } from "../middleware/upload.js";
@@ -23,5 +24,6 @@ router.post("/", authenticate, uploadProjectImages, createProject);
 router.put("/:id", authenticate, uploadProjectImages, updateProject);
 router.delete("/:id", authenticate, deleteProject);
 router.patch("/:id/feature", authenticate, toggleFeatured);
+router.patch("/:id/publish", authenticate, togglePublish);
 
 export default router;

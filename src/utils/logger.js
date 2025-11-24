@@ -120,24 +120,38 @@ class Logger {
    * Format console output with colors
    */
   formatConsoleOutput(level, message, data = null) {
-    const color = this.getColor(level);
-    const timestamp = this.getTimestamp();
-    const levelStr = `[${level}]`.padEnd(7);
+    try {
+      const color = this.getColor(level);
+      const timestamp = this.getTimestamp();
+      const levelStr = `[${level}]`.padEnd(7);
 
-    // Convert message to string if it's an object
-    let messageStr = message;
-    if (typeof message === "object" && message !== null) {
-      try {
-        messageStr = JSON.stringify(message, null, 2);
-      } catch (e) {
+      // Convert message to string if it's an object - ensure it's always a string
+      let messageStr = "";
+      if (message === null) {
+        messageStr = "null";
+      } else if (message === undefined) {
+        messageStr = "undefined";
+      } else if (typeof message === "object") {
+        try {
+          messageStr = JSON.stringify(message, null, 2);
+        } catch (e) {
+          try {
+            messageStr = String(message);
+          } catch (stringError) {
+            messageStr = "[Unable to convert to string]";
+          }
+        }
+      } else {
         messageStr = String(message);
       }
-    } else if (message === null || message === undefined) {
-      messageStr = String(message);
-    }
 
-    // Only print the message, not the data objects
-    return `${COLORS.dim}${timestamp}${COLORS.reset} ${color}${levelStr}${COLORS.reset} ${messageStr}`;
+      // Only print the message, not the data objects
+      return `${COLORS.dim}${timestamp}${COLORS.reset} ${color}${levelStr}${COLORS.reset} ${messageStr}`;
+    } catch (error) {
+      // Last resort - return a safe string
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      return `[LOGGER ERROR] ${errorMsg}`;
+    }
   }
 
   /**

@@ -180,23 +180,50 @@ const gracefulShutdown = async () => {
  * Check database connection health
  */
 export const checkDBHealth = () => {
-  const state = mongoose.connection.readyState;
-  const states = {
-    0: "disconnected",
-    1: "connected",
-    2: "connecting",
-    3: "disconnecting",
-  };
+  try {
+    // Check if mongoose is initialized
+    if (!mongoose.connection || mongoose.connection.readyState === undefined) {
+      return {
+        status: "unhealthy",
+        state: "not_initialized",
+        isConnected: false,
+        host: null,
+        port: null,
+        database: null,
+        readyState: -1,
+      };
+    }
 
-  return {
-    status: state === 1 ? "healthy" : "unhealthy",
-    state: states[state] || "unknown",
-    isConnected: state === 1,
-    host: mongoose.connection.host,
-    port: mongoose.connection.port,
-    database: mongoose.connection.name,
-    readyState: state,
-  };
+    const state = mongoose.connection.readyState;
+    const states = {
+      0: "disconnected",
+      1: "connected",
+      2: "connecting",
+      3: "disconnecting",
+    };
+
+    return {
+      status: state === 1 ? "healthy" : "unhealthy",
+      state: states[state] || "unknown",
+      isConnected: state === 1,
+      host: mongoose.connection.host || null,
+      port: mongoose.connection.port || null,
+      database: mongoose.connection.name || null,
+      readyState: state,
+    };
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error);
+    return {
+      status: "error",
+      state: "error",
+      isConnected: false,
+      error: errorMsg,
+      host: null,
+      port: null,
+      database: null,
+      readyState: -1,
+    };
+  }
 };
 
 /**

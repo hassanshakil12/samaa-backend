@@ -1,6 +1,10 @@
 import Project from "../models/Project.js";
 import logger from "../utils/logger.js";
-import { getFileUrl, deleteFile } from "../middleware/upload.js";
+import {
+  getFileUrl,
+  deleteFile,
+  transformImageUrls,
+} from "../middleware/upload.js";
 import {
   isValidObjectId,
   isValidLanguage,
@@ -15,15 +19,21 @@ import {
 import { PROJECT_CONSTANTS, SORT_FIELDS } from "../utils/constants.js";
 
 /**
- * Transform project data based on language preference
+ * Transform project data based on language preference and ensure full image URLs
  * @param {Object} project - Project document
  * @param {String} lang - Language code ('en', 'ar', or null for both)
+ * @param {Object} req - Express request object (for building full URLs)
  * @returns {Object} Transformed project object
  */
-const transformProjectByLanguage = (project, lang) => {
+const transformProjectByLanguage = (project, lang, req = null) => {
   if (!project) return null;
 
   const projectObj = project.toObject ? project.toObject() : project;
+
+  // Transform image URLs to full URLs
+  if (projectObj.images && Array.isArray(projectObj.images)) {
+    projectObj.images = transformImageUrls(projectObj.images, req);
+  }
 
   // Validate language parameter
   if (!isValidLanguage(lang)) {
@@ -52,29 +62,23 @@ const transformProjectByLanguage = (project, lang) => {
 };
 
 /**
- * Build query for projects based on admin status and filters
+ * Build query for projects based on filters and admin status
  */
-const buildProjectQuery = (isAdmin, filters) => {
+const buildProjectQuery = (filters, isAdmin = false) => {
   const { status, featuredOnHomepage, search } = filters;
   const query = {};
 
-  // If not admin, only show featured projects
-  if (!isAdmin) {
-    query.featuredOnHomepage = true;
-  } else if (featuredOnHomepage !== undefined) {
-    // Admin can filter by featured status
+  // Filter by featured status if provided
+  if (featuredOnHomepage !== undefined) {
     query.featuredOnHomepage =
       featuredOnHomepage === "true" || featuredOnHomepage === true;
+  } else if (!isAdmin) {
+    // If not admin and no featured filter specified, only show featured projects
+    query.featuredOnHomepage = true;
   }
 
-  // Filter by status - only admins can filter by status (published/draft)
-  // Non-admin users cannot access published projects filter
+  // Filter by status if provided
   if (status && isValidStatus(status)) {
-    if (!isAdmin && status === PROJECT_CONSTANTS.STATUS.PUBLISHED) {
-      // Non-admin users cannot filter by published status
-      // They can only see featured projects (already filtered above)
-      return query;
-    }
     query.status = status;
   }
 
@@ -113,7 +117,7 @@ const cleanupUploadedFiles = (files) => {
  * GET /api/projects?lang=en|ar
  * - Featured projects are publicly accessible
  * - Non-featured projects require admin authentication
- * - Published projects filter is only accessible to admin
+ * - Supports filtering by status, featuredOnHomepage, search, pagination, and sorting
  */
 export const getAllProjects = async (req, res, next) => {
   try {
@@ -127,6 +131,9 @@ export const getAllProjects = async (req, res, next) => {
       lang,
       search, // Search query parameter
     } = req.query;
+
+    // Check if user is authenticated (admin)
+    const isAdmin = !!req.admin;
 
     // Validate language parameter
     if (lang && !isValidLanguage(lang)) {
@@ -163,24 +170,30 @@ export const getAllProjects = async (req, res, next) => {
       });
     }
 
-    // Check if user is authenticated (admin)
-    const isAdmin = !!req.admin;
-
-    // Restrict published projects filter to admin only
-    if (status === PROJECT_CONSTANTS.STATUS.PUBLISHED && !isAdmin) {
-      return res.status(403).json({
-        success: false,
-        error:
-          "Access denied. Only admins can filter published projects. Please authenticate with admin credentials.",
-      });
+    // Check if requesting non-featured projects without admin authentication
+    if (
+      featuredOnHomepage === "false" ||
+      featuredOnHomepage === false ||
+      featuredOnHomepage === "0"
+    ) {
+      if (!isAdmin) {
+        return res.status(403).json({
+          success: false,
+          error:
+            "Access denied. Only admins can view non-featured projects. Please authenticate with admin credentials.",
+        });
+      }
     }
 
     // Build query with search
-    const query = buildProjectQuery(isAdmin, {
-      status,
-      featuredOnHomepage,
-      search: search ? search.trim() : undefined,
-    });
+    const query = buildProjectQuery(
+      {
+        status,
+        featuredOnHomepage,
+        search: search ? search.trim() : undefined,
+      },
+      isAdmin
+    );
 
     // Validate and calculate pagination
     const pagination = validatePagination(page, limit);
@@ -200,9 +213,9 @@ export const getAllProjects = async (req, res, next) => {
       Project.countDocuments(query),
     ]);
 
-    // Transform projects based on language preference
+    // Transform projects based on language preference and ensure full image URLs
     const transformedProjects = projects
-      .map((project) => transformProjectByLanguage(project, lang))
+      .map((project) => transformProjectByLanguage(project, lang, req))
       .filter((project) => project !== null);
 
     res.status(200).json({
@@ -231,7 +244,6 @@ export const getAllProjects = async (req, res, next) => {
  * GET /api/projects/:id?lang=en|ar
  * - Featured projects are publicly accessible
  * - Non-featured projects require admin authentication
- * - Published projects are only accessible to admin
  */
 export const getProjectById = async (req, res, next) => {
   try {
@@ -284,24 +296,8 @@ export const getProjectById = async (req, res, next) => {
       });
     }
 
-    // Only admins can view published projects
-    if (project.status === PROJECT_CONSTANTS.STATUS.PUBLISHED && !isAdmin) {
-      logger.warn("Unauthorized access attempt to published project", {
-        projectId: id,
-        srNo: project.srNo,
-        status: project.status,
-        ip: req.ip,
-      });
-
-      return res.status(403).json({
-        success: false,
-        error:
-          "Access denied. Only admins can view published projects. Please authenticate with admin credentials.",
-      });
-    }
-
-    // Transform project based on language preference
-    const transformedProject = transformProjectByLanguage(project, lang);
+    // Transform project based on language preference and ensure full image URLs
+    const transformedProject = transformProjectByLanguage(project, lang, req);
 
     res.status(200).json({
       success: true,
@@ -366,12 +362,12 @@ export const createProject = async (req, res, next) => {
       });
     }
 
-    // Handle uploaded images
+    // Handle uploaded images with full URLs
     const images = [];
     if (req.files && req.files.length > 0) {
       req.files.forEach((file) => {
         images.push({
-          url: getFileUrl(file.filename),
+          url: getFileUrl(file.filename, req),
           filename: file.filename,
         });
       });
@@ -400,11 +396,17 @@ export const createProject = async (req, res, next) => {
       createdBy: req.admin.email,
     });
 
+    // Transform project to ensure full image URLs
+    const projectObj = project.toObject ? project.toObject() : project;
+    if (projectObj.images && Array.isArray(projectObj.images)) {
+      projectObj.images = transformImageUrls(projectObj.images, req);
+    }
+
     res.status(201).json({
       success: true,
       message: "Project created successfully",
       data: {
-        project,
+        project: projectObj,
       },
     });
   } catch (error) {
@@ -491,10 +493,10 @@ export const updateProject = async (req, res, next) => {
       project.status = status;
     }
 
-    // Handle new image uploads
+    // Handle new image uploads with full URLs
     if (req.files && req.files.length > 0) {
       const newImages = req.files.map((file) => ({
-        url: getFileUrl(file.filename),
+        url: getFileUrl(file.filename, req),
         filename: file.filename,
       }));
 
@@ -559,11 +561,17 @@ export const updateProject = async (req, res, next) => {
       updatedBy: req.admin.email,
     });
 
+    // Transform project to ensure full image URLs
+    const projectObj = project.toObject ? project.toObject() : project;
+    if (projectObj.images && Array.isArray(projectObj.images)) {
+      projectObj.images = transformImageUrls(projectObj.images, req);
+    }
+
     res.status(200).json({
       success: true,
       message: "Project updated successfully",
       data: {
-        project,
+        project: projectObj,
       },
     });
   } catch (error) {
@@ -670,13 +678,19 @@ export const toggleFeatured = async (req, res, next) => {
       toggledBy: req.admin.email,
     });
 
+    // Transform project to ensure full image URLs
+    const projectObj = project.toObject ? project.toObject() : project;
+    if (projectObj.images && Array.isArray(projectObj.images)) {
+      projectObj.images = transformImageUrls(projectObj.images, req);
+    }
+
     res.status(200).json({
       success: true,
       message: `Project ${
         project.featuredOnHomepage ? "featured" : "unfeatured"
       } successfully`,
       data: {
-        project,
+        project: projectObj,
       },
     });
   } catch (error) {
@@ -726,6 +740,12 @@ export const togglePublish = async (req, res, next) => {
       toggledBy: req.admin.email,
     });
 
+    // Transform project to ensure full image URLs
+    const projectObj = project.toObject ? project.toObject() : project;
+    if (projectObj.images && Array.isArray(projectObj.images)) {
+      projectObj.images = transformImageUrls(projectObj.images, req);
+    }
+
     res.status(200).json({
       success: true,
       message: `Project ${
@@ -734,7 +754,7 @@ export const togglePublish = async (req, res, next) => {
           : "unpublished"
       } successfully`,
       data: {
-        project,
+        project: projectObj,
       },
     });
   } catch (error) {

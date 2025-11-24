@@ -93,25 +93,81 @@ const startServer = async () => {
     }
 
     // Start server
-    app.listen(PORT, () => {
-      logger.info(`🚀 Server is running on port ${PORT}`);
-      logger.info(`📍 Environment: ${process.env.NODE_ENV || "development"}`);
-      logger.info(`🌐 Health check: http://localhost:${PORT}/health`);
-      logger.info(
-        `📝 Logging level: ${
-          process.env.LOG_LEVEL ||
-          (process.env.NODE_ENV === "production" ? "INFO" : "DEBUG")
-        }`
-      );
-      if (process.env.LOG_TO_FILE === "true") {
-        logger.info(`📁 File logging enabled: logs/`);
-      }
-    });
+    app
+      .listen(PORT, () => {
+        try {
+          logger.info(`🚀 Server is running on port ${PORT}`);
+          logger.info(
+            `📍 Environment: ${process.env.NODE_ENV || "development"}`
+          );
+          logger.info(`🌐 Health check: http://localhost:${PORT}/health`);
+          logger.info(
+            `📝 Logging level: ${
+              process.env.LOG_LEVEL ||
+              (process.env.NODE_ENV === "production" ? "INFO" : "DEBUG")
+            }`
+          );
+          if (process.env.LOG_TO_FILE === "true") {
+            logger.info(`📁 File logging enabled: logs/`);
+          }
+        } catch (logError) {
+          // Fallback to console if logger fails
+          const errorMsg =
+            logError instanceof Error ? logError.message : String(logError);
+          console.error(`Failed to log server start: ${errorMsg}`);
+        }
+      })
+      .on("error", (error) => {
+        const errorMsg = error instanceof Error ? error.message : String(error);
+        logger.error(`Server failed to start: ${errorMsg}`);
+        if (error instanceof Error && error.stack) {
+          logger.error(`Stack trace: ${error.stack}`);
+        }
+        process.exit(1);
+      });
   } catch (error) {
     logger.error("Failed to start server", error);
     process.exit(1);
   }
 };
+
+// Handle uncaught exceptions
+process.on("uncaughtException", (error) => {
+  const errorMessage = error instanceof Error ? error.message : String(error);
+  const errorStack = error instanceof Error ? error.stack : undefined;
+
+  logger.error(`Uncaught Exception: ${errorMessage}`);
+  if (errorStack) {
+    logger.error(`Stack trace: ${errorStack}`);
+  }
+
+  // Exit process after logging
+  process.exit(1);
+});
+
+// Handle unhandled promise rejections
+process.on("unhandledRejection", (reason, promise) => {
+  let errorMessage = "Unhandled Promise Rejection";
+  let errorStack = undefined;
+
+  if (reason instanceof Error) {
+    errorMessage = reason.message;
+    errorStack = reason.stack;
+  } else if (typeof reason === "object" && reason !== null) {
+    try {
+      errorMessage = JSON.stringify(reason);
+    } catch (e) {
+      errorMessage = String(reason);
+    }
+  } else {
+    errorMessage = String(reason);
+  }
+
+  logger.error(`Unhandled Rejection: ${errorMessage}`);
+  if (errorStack) {
+    logger.error(`Stack trace: ${errorStack}`);
+  }
+});
 
 // Start the application
 startServer();

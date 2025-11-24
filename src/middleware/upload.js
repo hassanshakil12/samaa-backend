@@ -90,9 +90,70 @@ export const uploadProjectImages = (req, res, next) => {
   });
 };
 
-// Helper function to get file URL
-export const getFileUrl = (filename) => {
-  return `/uploads/projects/${filename}`;
+// Helper function to get base URL from environment or request
+const getBaseUrl = (req = null) => {
+  // Priority: API_URL > BASE_URL > construct from request > default
+  if (process.env.API_URL) {
+    return process.env.API_URL.replace(/\/$/, ""); // Remove trailing slash
+  }
+
+  if (process.env.BASE_URL) {
+    return process.env.BASE_URL.replace(/\/$/, ""); // Remove trailing slash
+  }
+
+  // If request is available, construct from request
+  if (req) {
+    const protocol = req.protocol || "http";
+    const host = req.get("host") || "localhost:3000";
+    return `${protocol}://${host}`;
+  }
+
+  // Default fallback
+  const port = process.env.PORT || 3000;
+  return `http://localhost:${port}`;
+};
+
+// Helper function to get file URL with full path
+export const getFileUrl = (filename, req = null) => {
+  if (!filename) return "";
+
+  const baseUrl = getBaseUrl(req);
+  return `${baseUrl}/uploads/projects/${filename}`;
+};
+
+// Helper function to transform image URLs to full URLs (for existing projects)
+export const transformImageUrls = (images, req = null) => {
+  if (!images || !Array.isArray(images)) return images;
+
+  const baseUrl = getBaseUrl(req);
+
+  return images.map((image) => {
+    // If URL is already a full URL, return as is
+    if (
+      image.url &&
+      (image.url.startsWith("http://") || image.url.startsWith("https://"))
+    ) {
+      return image;
+    }
+
+    // If URL is relative, convert to full URL
+    if (image.url && image.url.startsWith("/")) {
+      return {
+        ...image,
+        url: `${baseUrl}${image.url}`,
+      };
+    }
+
+    // If only filename exists, construct full URL
+    if (image.filename) {
+      return {
+        ...image,
+        url: `${baseUrl}/uploads/projects/${image.filename}`,
+      };
+    }
+
+    return image;
+  });
 };
 
 // Helper function to delete file

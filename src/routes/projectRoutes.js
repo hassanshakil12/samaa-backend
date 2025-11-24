@@ -15,7 +15,7 @@ const router = express.Router();
 
 // Public routes with optional authentication
 // Featured projects are publicly accessible
-// Non-featured projects require authentication (handled in controller)
+// Non-featured projects require admin authentication (handled in controller)
 router.get("/", optionalAuthenticate, getAllProjects);
 router.get("/:id", optionalAuthenticate, getProjectById);
 

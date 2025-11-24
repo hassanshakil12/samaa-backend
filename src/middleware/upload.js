@@ -2,6 +2,7 @@ import multer from "multer";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
+import logger from "../utils/logger.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -104,7 +105,7 @@ export const deleteFile = (filename) => {
       fs.unlinkSync(filePath);
     }
   } catch (error) {
-    console.error(`Failed to delete file: ${filename}`, error);
+    logger.error(`Failed to delete file: ${filename}`, error);
     throw error;
   }
 };
@@ -117,7 +118,7 @@ export const deleteFiles = (filenames) => {
     try {
       deleteFile(filename);
     } catch (error) {
-      console.error(`Failed to delete file: ${filename}`, error);
+      logger.error(`Failed to delete file: ${filename}`, error);
     }
   });
 };

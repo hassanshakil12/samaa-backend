@@ -33,7 +33,9 @@ export const login = async (req, res, next) => {
 
     // Check if email matches the allowed admin email
     if (normalizedEmail !== allowedAdminEmail.toLowerCase()) {
-      logger.warn("Login attempt with unauthorized email", { email: normalizedEmail });
+      logger.warn("Login attempt with unauthorized email", {
+        email: normalizedEmail,
+      });
       return res.status(401).json({
         success: false,
         error: "Invalid email or password",
@@ -47,7 +49,9 @@ export const login = async (req, res, next) => {
 
     // Check if admin exists
     if (!admin) {
-      logger.warn("Login attempt - admin not found", { email: normalizedEmail });
+      logger.warn("Login attempt - admin not found", {
+        email: normalizedEmail,
+      });
       return res.status(401).json({
         success: false,
         error: "Invalid email or password",

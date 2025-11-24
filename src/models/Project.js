@@ -1,11 +1,12 @@
 import mongoose from "mongoose";
+import logger from "../utils/logger.js";
 
 const projectSchema = new mongoose.Schema(
   {
     srNo: {
       type: Number,
       unique: true,
-      required: true,
+      required: false, // Auto-generated in pre-save hook, not required in schema
       index: true,
     },
     title: {
@@ -79,7 +80,11 @@ const projectSchema = new mongoose.Schema(
 
 // Auto-generate sequential number before saving
 projectSchema.pre("save", async function (next) {
-  if (this.isNew && !this.srNo) {
+  // Only generate srNo for new documents that don't have one
+  if (
+    this.isNew &&
+    (!this.srNo || this.srNo === null || this.srNo === undefined)
+  ) {
     try {
       // Find the highest srNo
       const lastProject = await mongoose
@@ -89,10 +94,16 @@ projectSchema.pre("save", async function (next) {
         .select("srNo")
         .lean();
 
-      // Set srNo to the next number
-      this.srNo = lastProject ? lastProject.srNo + 1 : 1;
+      // Set srNo to the next number (start from 1 if no projects exist)
+      this.srNo = lastProject && lastProject.srNo ? lastProject.srNo + 1 : 1;
     } catch (error) {
-      return next(error);
+      // If query fails, default to 1 to ensure srNo is always set
+      // Log the error but don't fail the save operation
+      logger.warn(
+        "Failed to auto-generate srNo, using default value of 1",
+        error
+      );
+      this.srNo = 1;
     }
   }
   next();

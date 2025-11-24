@@ -68,4 +68,3 @@ adminSchema.methods.toJSON = function () {
 const Admin = mongoose.model("Admin", adminSchema);
 
 export default Admin;
-

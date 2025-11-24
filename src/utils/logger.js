@@ -53,10 +53,23 @@ class Logger {
    */
   formatMessage(level, message, data = null) {
     const timestamp = this.getTimestamp();
+
+    // Ensure message is always a string
+    let messageStr = message;
+    if (typeof message === "object" && message !== null) {
+      try {
+        messageStr = JSON.stringify(message, null, 2);
+      } catch (e) {
+        messageStr = String(message);
+      }
+    } else if (message === null || message === undefined) {
+      messageStr = String(message);
+    }
+
     const logEntry = {
       timestamp,
       level,
-      message,
+      message: messageStr,
       ...(data && { data }),
     };
     return JSON.stringify(logEntry);
@@ -75,7 +88,13 @@ class Logger {
 
       fs.appendFileSync(logFile, logEntry + "\n", "utf8");
     } catch (error) {
-      console.error("Failed to write to log file:", error);
+      // Use console.error with proper error message formatting to avoid [object Object]
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      const errorStack = error instanceof Error ? error.stack : undefined;
+      console.error(`Failed to write to log file: ${errorMsg}`);
+      if (errorStack) {
+        console.error(`Stack trace: ${errorStack}`);
+      }
     }
   }
 
@@ -105,13 +124,20 @@ class Logger {
     const timestamp = this.getTimestamp();
     const levelStr = `[${level}]`.padEnd(7);
 
-    let output = `${COLORS.dim}${timestamp}${COLORS.reset} ${color}${levelStr}${COLORS.reset} ${message}`;
-
-    if (data) {
-      output += ` ${COLORS.dim}${JSON.stringify(data, null, 2)}${COLORS.reset}`;
+    // Convert message to string if it's an object
+    let messageStr = message;
+    if (typeof message === "object" && message !== null) {
+      try {
+        messageStr = JSON.stringify(message, null, 2);
+      } catch (e) {
+        messageStr = String(message);
+      }
+    } else if (message === null || message === undefined) {
+      messageStr = String(message);
     }
 
-    return output;
+    // Only print the message, not the data objects
+    return `${COLORS.dim}${timestamp}${COLORS.reset} ${color}${levelStr}${COLORS.reset} ${messageStr}`;
   }
 
   /**
@@ -135,10 +161,28 @@ class Logger {
         }
       : null;
 
-    const logData = errorData || (typeof message === "object" ? message : null);
-    const logMessage = typeof message === "string" ? message : "Error occurred";
+    // Handle message - if it's an object, convert to string
+    let logMessage;
+    let logData;
 
-    console.error(this.formatConsoleOutput("ERROR", logMessage, logData));
+    if (typeof message === "object" && message !== null) {
+      // Message is an object, use it as data
+      logMessage = "Error occurred";
+      logData = errorData || message;
+    } else {
+      // Message is a string
+      logMessage = message || "Error occurred";
+      logData = errorData;
+    }
+
+    // Only print message to console, data is still written to file
+    console.error(this.formatConsoleOutput("ERROR", logMessage));
+    if (logData) {
+      // Also log error details to console if available
+      if (errorData && errorData.message) {
+        console.error(`  ${COLORS.dim}→${COLORS.reset} ${errorData.message}`);
+      }
+    }
     this.writeToFile("ERROR", logMessage, logData);
   }
 
@@ -148,8 +192,19 @@ class Logger {
   warn(message, data = null) {
     if (!this.shouldLog("WARN")) return;
 
-    console.warn(this.formatConsoleOutput("WARN", message, data));
-    this.writeToFile("WARN", message, data);
+    // Handle message - if it's an object, convert to string
+    let logMessage = message;
+    let logData = data;
+
+    if (typeof message === "object" && message !== null && !data) {
+      // Message is an object and no separate data provided
+      logMessage = "Warning";
+      logData = message;
+    }
+
+    // Only print message to console, data is still written to file
+    console.warn(this.formatConsoleOutput("WARN", logMessage));
+    this.writeToFile("WARN", logMessage, logData);
   }
 
   /**
@@ -158,8 +213,19 @@ class Logger {
   info(message, data = null) {
     if (!this.shouldLog("INFO")) return;
 
-    console.log(this.formatConsoleOutput("INFO", message, data));
-    this.writeToFile("INFO", message, data);
+    // Handle message - if it's an object, convert to string
+    let logMessage = message;
+    let logData = data;
+
+    if (typeof message === "object" && message !== null && !data) {
+      // Message is an object and no separate data provided
+      logMessage = "Info";
+      logData = message;
+    }
+
+    // Only print message to console, data is still written to file
+    console.log(this.formatConsoleOutput("INFO", logMessage));
+    this.writeToFile("INFO", logMessage, logData);
   }
 
   /**
@@ -168,8 +234,19 @@ class Logger {
   debug(message, data = null) {
     if (!this.shouldLog("DEBUG")) return;
 
-    console.log(this.formatConsoleOutput("DEBUG", message, data));
-    this.writeToFile("DEBUG", message, data);
+    // Handle message - if it's an object, convert to string
+    let logMessage = message;
+    let logData = data;
+
+    if (typeof message === "object" && message !== null && !data) {
+      // Message is an object and no separate data provided
+      logMessage = "Debug";
+      logData = message;
+    }
+
+    // Only print message to console, data is still written to file
+    console.log(this.formatConsoleOutput("DEBUG", logMessage));
+    this.writeToFile("DEBUG", logMessage, logData);
   }
 
   /**

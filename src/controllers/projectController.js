@@ -68,14 +68,14 @@ const buildProjectQuery = (filters, isAdmin = false) => {
   const { status, featuredOnHomepage, search } = filters;
   const query = {};
 
-  // Filter by featured status if provided
+  // Filter by featured status ONLY if explicitly provided
+  // If not provided, return all projects (both featured and non-featured)
   if (featuredOnHomepage !== undefined) {
     query.featuredOnHomepage =
       featuredOnHomepage === "true" || featuredOnHomepage === true;
-  } else if (!isAdmin) {
-    // If not admin and no featured filter specified, only show featured projects
-    query.featuredOnHomepage = true;
   }
+  // Removed the else clause - if featuredOnHomepage is not provided,
+  // don't filter by it, allowing all projects to be returned
 
   // Filter by status if provided
   if (status && isValidStatus(status)) {
@@ -115,8 +115,9 @@ const cleanupUploadedFiles = (files) => {
 /**
  * Get all projects
  * GET /api/projects?lang=en|ar
- * - Featured projects are publicly accessible
- * - Non-featured projects require admin authentication
+ * - If featuredOnHomepage is not provided, returns all projects (both featured and non-featured)
+ * - If featuredOnHomepage=true, returns only featured projects
+ * - If featuredOnHomepage=false, returns only non-featured projects (admin only)
  * - Supports filtering by status, featuredOnHomepage, search, pagination, and sorting
  */
 export const getAllProjects = async (req, res, next) => {
@@ -170,7 +171,8 @@ export const getAllProjects = async (req, res, next) => {
       });
     }
 
-    // Check if requesting non-featured projects without admin authentication
+    // Check if explicitly requesting non-featured projects without admin authentication
+    // Note: If featuredOnHomepage is not provided, all projects (both featured and non-featured) will be returned
     if (
       featuredOnHomepage === "false" ||
       featuredOnHomepage === false ||
@@ -180,7 +182,7 @@ export const getAllProjects = async (req, res, next) => {
         return res.status(403).json({
           success: false,
           error:
-            "Access denied. Only admins can view non-featured projects. Please authenticate with admin credentials.",
+            "Access denied. Only admins can explicitly filter for non-featured projects. Please authenticate with admin credentials.",
         });
       }
     }
